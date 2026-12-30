@@ -21,6 +21,10 @@
     backdrop-filter:blur(6px); cursor:pointer; }
   button:active { transform:scale(.96); }
   button.rec.on { border-color:#ff5d73; color:#ffd7dd; box-shadow:0 0 14px rgba(255,60,90,.55); }
+  .layers { position:fixed; left:12px; top:calc(env(safe-area-inset-top) + 64px); z-index:5;
+    display:flex; gap:8px; }
+  .layers button { opacity:.45; padding:7px 12px; font-size:12px; }
+  .layers button.on { opacity:1; border-color:#67e8f9; box-shadow:0 0 12px rgba(34,211,238,.5); }
   #hint { position:fixed; left:50%; transform:translateX(-50%);
     bottom:calc(env(safe-area-inset-bottom) + 18px); z-index:5; max-width:92vw; text-align:center;
     background:rgba(3,14,24,.68); border:1px solid rgba(125,230,255,.35); border-radius:16px;
@@ -51,13 +55,20 @@
     <button id="rec" class="rec">● 녹화</button>
   </div>
 </div>
-<div id="hint">양손 엄지+검지를 붙이고 쭉 당기세요<small>손을 떼면 줄이 고정돼요 · 검지로 줄을 쓸면 소리가 나요 · 긴 줄 = 낮은 소리</small></div>
+<div class="layers">
+  <button id="lyBeat" class="on">🥊 비트</button>
+  <button id="lyMelody" class="on">🎻 멜로디</button>
+  <button id="lyBass" class="on">🦵 베이스</button>
+</div>
+<div id="hint">주먹 쥐고 치면 비트 · 양손 당기면 줄 · 킥 차면 베이스<small>손 펴서 줄을 쓸면 멜로디 · 긴 줄 = 낮은 소리 · 전신이 보이게 폰을 세워두세요</small></div>
 
 <div id="start">
   <h1>AIR STRINGS</h1>
-  <p><b>양손</b> 엄지와 검지를 붙여서 당기면 허공에 줄이 생겨요.<br>
-     손을 떼면 줄이 고정되고, <b>검지로 쓸면</b> 튕겨져요.<br>
-     줄이 길수록 낮은 소리, 짧을수록 높은 소리예요.</p>
+  <p>몸 전체가 악기예요.<br>
+     🥊 <b>쉐도우 복싱</b> — 주먹 쥐고 치면 비트 (잽·크로스=킥드럼, 훅=스네어, 어퍼=클랩)<br>
+     🎻 <b>양손</b> 엄지+검지를 붙여 당기면 허공에 줄, 손 펴서 쓸면 멜로디<br>
+     🦵 <b>킥</b>을 차면 베이스가 한 음씩 진행해요<br>
+     전신이 보이게 폰을 세워두고 뒤로 물러나세요.</p>
   <button id="go">시작</button>
   <div id="err"></div>
 </div>
@@ -118,6 +129,67 @@ function pluck(freq, velocity = 0.7) {
   src.connect(g); g.connect(master); src.start();
 }
 
+/* ---------- layers: beat / melody / bass ---------- */
+const layers = { beat: true, melody: true, bass: true };
+for (const [id, key] of [['lyBeat','beat'],['lyMelody','melody'],['lyBass','bass']]) {
+  document.getElementById(id).onclick = e => {
+    layers[key] = !layers[key];
+    e.currentTarget.classList.toggle('on', layers[key]);
+  };
+}
+function noiseBuf(dur) {
+  const len = Math.floor(AC.sampleRate * dur), buf = AC.createBuffer(1, len, AC.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+  return buf;
+}
+function drum(kind, vel = 0.8) {
+  if (!AC || !layers.beat) return;
+  const t = AC.currentTime, v = 0.25 + 0.75 * Math.min(1, vel);
+  if (kind === 'kick') {
+    const o = AC.createOscillator(), g = AC.createGain();
+    o.frequency.setValueAtTime(155, t);
+    o.frequency.exponentialRampToValueAtTime(44, t + 0.13);
+    g.gain.setValueAtTime(v, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+    o.connect(g); g.connect(master); o.start(t); o.stop(t + 0.3);
+  } else {
+    const src = AC.createBufferSource(); src.buffer = noiseBuf(0.3);
+    const f = AC.createBiquadFilter(), g = AC.createGain();
+    if (kind === 'snare') { f.type = 'bandpass'; f.frequency.value = 1900; f.Q.value = 0.7; }
+    else { f.type = 'highpass'; f.frequency.value = 1400; }        // clap-ish
+    g.gain.setValueAtTime(v * (kind === 'snare' ? 0.85 : 0.6), t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + (kind === 'snare' ? 0.16 : 0.22));
+    src.connect(f); f.connect(g); g.connect(master); src.start(t);
+    if (kind === 'snare') {
+      const o = AC.createOscillator(), og = AC.createGain();
+      o.frequency.value = 196;
+      og.gain.setValueAtTime(v * 0.4, t);
+      og.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+      o.connect(og); og.connect(master); o.start(t); o.stop(t + 0.1);
+    }
+  }
+}
+const BASSLINE = [33, 33, 36, 38, 41, 38, 36, 38];   // A A C D F D C D
+let bassIdx = 0;
+function bassNote(vel = 0.8) {
+  if (!AC || !layers.bass) return null;
+  const midi = BASSLINE[bassIdx++ % BASSLINE.length];
+  const freq = 440 * Math.pow(2, (midi - 69) / 12), t = AC.currentTime;
+  const v = 0.3 + 0.7 * Math.min(1, vel);
+  for (const [type, mul, gv] of [['sine', 1, 0.95], ['triangle', 2, 0.35]]) {
+    const o = AC.createOscillator(), g = AC.createGain(), f = AC.createBiquadFilter();
+    o.type = type; o.frequency.value = freq * mul;
+    f.type = 'lowpass'; f.frequency.setValueAtTime(900, t);
+    f.frequency.exponentialRampToValueAtTime(220, t + 0.4);
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(v * gv, t + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.85);
+    o.connect(f); f.connect(g); g.connect(master); o.start(t); o.stop(t + 0.9);
+  }
+  return NAMES[midi % 12] + (Math.floor(midi / 12) - 1);
+}
+
 /* ---------- pitch from string length ---------- */
 const PENTA = [0, 3, 5, 7, 10];               // A minor pentatonic
 const NAMES = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
@@ -167,7 +239,7 @@ function segCross(p1, p2, p3, p4) {
   return null;
 }
 function tryPluck(prev, cur, now) {
-  if (!prev) return;
+  if (!prev || !layers.melody) return;
   const speed = Math.hypot(cur.x - prev.x, cur.y - prev.y);   // px per frame
   if (speed < 3) return;
   for (const s of strings) {
@@ -224,6 +296,82 @@ function processHands(now) {
     creating = null;
     createCooldownUntil = now + 450;
   }
+}
+
+/* ---------- pose: shadow boxing beat + kick bass ---------- */
+let poseLandmarker = null, pose = null;
+const rings = [];
+const POSE_LINKS = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],
+  [23,25],[25,27],[24,26],[26,28],[27,31],[28,32]];
+const prevWrist = [null, null], prevAnkle = [null, null];
+const lastPunch = [0, 0], lastKick = [0, 0];
+function isFistNear(wrist) {
+  // fist = fingertips curled close to palm, checked on the hand nearest this wrist.
+  // If no hand is tracked (far from camera), assume fist so punches still land.
+  let best = null, bd = 1e9;
+  hands.forEach((lm, hi) => {
+    const sp = smoothHands[hi]; if (!sp) return;
+    const d = Math.hypot(sp[0].x - wrist.x, sp[0].y - wrist.y);
+    if (d < bd) { bd = d; best = sp; }
+  });
+  if (!best || bd > Math.min(W, H) * 0.22) return true;
+  const palm = best[9], handSize = Math.hypot(best[9].x - best[0].x, best[9].y - best[0].y) || 1;
+  const curl = [8, 12, 16, 20].reduce((a, i) =>
+    a + Math.hypot(best[i].x - palm.x, best[i].y - palm.y), 0) / 4 / handSize;
+  return curl < 0.85;
+}
+function impact(p, color, text) {
+  rings.push({ x: p.x, y: p.y, r: 8, life: 1, color });
+  sparkle(p, color, 20);
+  labels.push({ x: p.x, y: p.y - 26, text, life: 1, color });
+}
+function processPose(now) {
+  if (!pose) return;
+  const P = pose.map(toCanvas);
+  const torso = Math.hypot(P[11].x - P[23].x, P[11].y - P[23].y) || Math.min(W, H) * 0.3;
+  const centerX = (P[11].x + P[12].x) / 2;
+  // punches: wrists 15 (left), 16 (right)
+  [15, 16].forEach((wi, side) => {
+    const cur = P[wi], prev = prevWrist[side];
+    if (prev && now > prev.t) {
+      const dt = (now - prev.t) / 1000;
+      const vx = (cur.x - prev.x) / dt / torso, vy = (cur.y - prev.y) / dt / torso;
+      const speed = Math.hypot(vx, vy);              // torso-lengths per second
+      if (speed > 2.1 && now - lastPunch[side] > 240 && isFistNear(cur)) {
+        lastPunch[side] = now;
+        const vel = Math.min(1, (speed - 2.1) / 3.2 + 0.45);
+        let kind = 'kick', label = 'KICK', color = '#fbbf24';
+        if (vy < -0.55 * speed) { kind = 'clap'; label = 'CLAP'; color = '#e879f9'; }
+        else if (Math.abs(vx) > 0.72 * speed &&
+                 Math.sign(vx) === Math.sign(centerX - cur.x)) {
+          kind = 'snare'; label = 'SNARE'; color = '#fb7185';
+        }
+        drum(kind, vel); impact(cur, color, label);
+      }
+    }
+    prevWrist[side] = { ...cur, t: now };
+  });
+  // kicks: ankles 27 (left), 28 (right); hips 23/24, knees 25/26
+  [27, 28].forEach((ai, side) => {
+    const cur = P[ai], prev = prevAnkle[side];
+    if (prev && now > prev.t) {
+      const dt = (now - prev.t) / 1000;
+      const speed = Math.hypot(cur.x - prev.x, cur.y - prev.y) / dt / torso;
+      const hip = P[23 + side], knee = P[25 + side];
+      const v1 = { x: hip.x - knee.x, y: hip.y - knee.y };
+      const v2 = { x: cur.x - knee.x, y: cur.y - knee.y };
+      const cos = (v1.x * v2.x + v1.y * v2.y) /
+        ((Math.hypot(v1.x, v1.y) || 1) * (Math.hypot(v2.x, v2.y) || 1));
+      const straight = cos < -0.55;                  // knee nearly extended
+      const raised = cur.y < hip.y + torso * 0.55;   // foot up off the floor
+      if (speed > 2.4 && raised && straight && now - lastKick[side] > 380) {
+        lastKick[side] = now;
+        const name = bassNote(Math.min(1, (speed - 2.4) / 3.4 + 0.5));
+        if (name) impact(cur, '#34d399', 'BASS ' + name);
+      }
+    }
+    prevAnkle[side] = { ...cur, t: now };
+  });
 }
 
 /* ---------- pointer fallback ---------- */
@@ -291,16 +439,21 @@ function frame(now) {
   }
 
   // detect
-  if (landmarker && camOn && video.readyState >= 2 && video.currentTime !== lastDetectT) {
+  if ((landmarker || poseLandmarker) && camOn && video.readyState >= 2 && video.currentTime !== lastDetectT) {
     lastDetectT = video.currentTime;
     const t0 = performance.now();
     try {
-      const res = landmarker.detectForVideo(video, now);
+      const res = landmarker ? landmarker.detectForVideo(video, now) : { landmarks: [] };
       hands = res.landmarks || [];
+      if (poseLandmarker) {
+        const pr = poseLandmarker.detectForVideo(video, now);
+        pose = (pr.landmarks && pr.landmarks[0]) || null;
+      }
     } catch (e) { /* keep last hands */ }
     const inst = 1000 / Math.max(1, performance.now() - t0 + dt);
     fps = fps ? fps * 0.9 + inst * 0.1 : inst;
     processHands(now);
+    processPose(now);
   }
 
   for (const s of strings) drawString(s, dt);
@@ -328,6 +481,30 @@ function frame(now) {
     ctx.restore();
   });
 
+  // pose skeleton
+  if (pose) {
+    const P = pose.map(toCanvas);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(103,232,249,0.55)'; ctx.lineWidth = 3;
+    ctx.shadowColor = '#22d3ee'; ctx.shadowBlur = 8; ctx.lineCap = 'round';
+    for (const [i, j] of POSE_LINKS) {
+      ctx.beginPath(); ctx.moveTo(P[i].x, P[i].y); ctx.lineTo(P[j].x, P[j].y); ctx.stroke();
+    }
+    ctx.fillStyle = '#a5f3fc';
+    for (const i of [11,12,13,14,15,16,23,24,25,26,27,28]) {
+      ctx.beginPath(); ctx.arc(P[i].x, P[i].y, 4.5, 0, 7); ctx.fill();
+    }
+    ctx.restore();
+  }
+  // impact rings
+  for (let i = rings.length - 1; i >= 0; i--) {
+    const r = rings[i]; r.r += dt * 0.55; r.life -= dt / 480;
+    if (r.life <= 0) { rings.splice(i, 1); continue; }
+    ctx.save(); ctx.globalAlpha = r.life; ctx.strokeStyle = r.color; ctx.lineWidth = 4;
+    ctx.shadowColor = r.color; ctx.shadowBlur = 16;
+    ctx.beginPath(); ctx.arc(r.x, r.y, r.r, 0, 7); ctx.stroke(); ctx.restore();
+  }
+
   // particles + labels
   for (let i = particles.length - 1; i >= 0; i--) {
     const p = particles[i];
@@ -350,9 +527,9 @@ function frame(now) {
   // terminal HUD
   ctx.save();
   ctx.font = '12px ui-monospace,Menlo,monospace'; ctx.textAlign = 'right';
-  const lines = [`hands ${hands.length}  points ${hands.length * 21}`,
+  const lines = [`hands ${hands.length}  points ${hands.length * 21 + (pose ? 33 : 0)}`,
                  `fps ${Math.round(fps)}  strings ${strings.length}`,
-                 camOn ? 'tracking: mediapipe' : 'tracking: pointer'];
+                 camOn ? 'beat+melody+bass' : 'tracking: pointer'];
   const bw = 196, bh = lines.length * 17 + 14, bx = W - bw - 12, by = H - bh - 86;
   ctx.fillStyle = 'rgba(2,12,8,0.72)'; ctx.strokeStyle = 'rgba(74,222,128,0.5)';
   ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 8); ctx.fill(); ctx.stroke();
@@ -428,6 +605,17 @@ document.getElementById('go').onclick = async () => {
       minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5 });
     try { landmarker = await vision.HandLandmarker.createFromOptions(fileset, opts('GPU')); }
     catch (e) { landmarker = await vision.HandLandmarker.createFromOptions(fileset, opts('CPU')); }
+    const poseOpts = delegate => ({
+      baseOptions: {
+        modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',
+        delegate },
+      runningMode: 'VIDEO', numPoses: 1,
+      minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5 });
+    try { poseLandmarker = await vision.PoseLandmarker.createFromOptions(fileset, poseOpts('GPU')); }
+    catch (e) {
+      try { poseLandmarker = await vision.PoseLandmarker.createFromOptions(fileset, poseOpts('CPU')); }
+      catch (e2) { poseLandmarker = null; }
+    }
   } catch (e) {
     hint.innerHTML = '손 추적을 못 불러왔어요. 마우스/터치로 해보세요<small>드래그해서 줄을 만들고, 줄 위를 쓸면 소리가 나요</small>';
     demoStrings();
