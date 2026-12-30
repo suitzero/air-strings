@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Air Strings — 허공 현악기</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { width:100%; height:100%; overflow:hidden; background:#05070d; color:#e8f6ff;
+    font-family:-apple-system,"Segoe UI",Roboto,"Noto Sans KR",sans-serif; }
+  #stage { position:fixed; inset:0; touch-action:none; }
+  canvas { display:block; width:100%; height:100%; }
+  .bar { position:fixed; left:0; right:0; display:flex; align-items:center; gap:8px;
+    padding:calc(env(safe-area-inset-top) + 10px) 12px 10px; z-index:5; pointer-events:none; }
+  .bar.top { top:0; justify-content:space-between; }
+  .title { font-weight:800; letter-spacing:.14em; font-size:15px; text-shadow:0 0 12px #22d3ee; }
+  .title small { display:block; letter-spacing:.02em; font-weight:500; font-size:11px; color:#9fd8ef; }
+  .btns { display:flex; gap:8px; pointer-events:auto; }
+  button { appearance:none; border:1px solid rgba(125,230,255,.55); background:rgba(4,20,32,.66);
+    color:#dff6ff; border-radius:999px; padding:9px 14px; font-size:13px; font-weight:700;
+    backdrop-filter:blur(6px); cursor:pointer; }
+  button:active { transform:scale(.96); }
+  button.rec.on { border-color:#ff5d73; color:#ffd7dd; box-shadow:0 0 14px rgba(255,60,90,.55); }
+  #hint { position:fixed; left:50%; transform:translateX(-50%);
+    bottom:calc(env(safe-area-inset-bottom) + 18px); z-index:5; max-width:92vw; text-align:center;
+    background:rgba(3,14,24,.68); border:1px solid rgba(125,230,255,.35); border-radius:16px;
+    padding:10px 16px; font-size:15px; font-weight:700; line-height:1.45; pointer-events:none;
+    backdrop-filter:blur(6px); }
+  #hint small { display:block; font-size:12px; font-weight:500; color:#9fd8ef; }
+  #start { position:fixed; inset:0; z-index:10; display:flex; flex-direction:column; gap:18px;
+    align-items:center; justify-content:center; text-align:center; padding:28px;
+    background:radial-gradient(120% 90% at 50% 20%, #0b2a44 0%, #05070d 62%); }
+  #start h1 { font-size:34px; letter-spacing:.12em; text-shadow:0 0 22px #22d3ee; }
+  #start p { font-size:16px; line-height:1.65; color:#c9ecfa; max-width:420px; }
+  #start p b { color:#fff; }
+  #go { font-size:19px; padding:16px 42px; border-radius:999px; border:none; color:#03222e;
+    background:linear-gradient(135deg,#67e8f9,#22d3ee 55%,#818cf8); font-weight:900;
+    box-shadow:0 0 28px rgba(34,211,238,.55); }
+  #err { color:#ffb4c0; font-size:13px; min-height:18px; max-width:420px; line-height:1.5; }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="cv"></canvas></div>
+
+<div class="bar top">
+  <div class="title">AIR STRINGS<small>허공에 줄 긋고 튕기기</small></div>
+  <div class="btns">
+    <button id="demo">데모 줄</button>
+    <button id="clear">지우기</button>
+    <button id="rec" class="rec">● 녹화</button>
+  </div>
+</div>
+<div id="hint">양손 엄지+검지를 붙이고 쭉 당기세요<small>손을 떼면 줄이 고정돼요 · 검지로 줄을 쓸면 소리가 나요 · 긴 줄 = 낮은 소리</small></div>
+
+<div id="start">
+  <h1>AIR STRINGS</h1>
+  <p><b>양손</b> 엄지와 검지를 붙여서 당기면 허공에 줄이 생겨요.<br>
+     손을 떼면 줄이 고정되고, <b>검지로 쓸면</b> 튕겨져요.<br>
+     줄이 길수록 낮은 소리, 짧을수록 높은 소리예요.</p>
+  <button id="go">시작</button>
+  <div id="err"></div>
+</div>
+
+<video id="cam" playsinline muted class="hidden"></video>
+
+<script type="module">
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+const video = document.getElementById('cam');
+const hint = document.getElementById('hint'), errBox = document.getElementById('err');
+let W = 0, H = 0, DPR = 1;
+
+function resize() {
+  DPR = Math.min(devicePixelRatio || 1, 1.6);
+  W = innerWidth; H = innerHeight;
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+}
+addEventListener('resize', resize); resize();
+
+/* ---------- audio: Karplus-Strong plucked string ---------- */
+let AC = null, master = null, recDest = null;
+function initAudio() {
+  if (AC) { AC.resume(); return; }
+  AC = new (window.AudioContext || window.webkitAudioContext)();
+  master = AC.createGain(); master.gain.value = 0.9;
+  const comp = AC.createDynamicsCompressor();
+  master.connect(comp); comp.connect(AC.destination);
+  // a little echo for space
+  const delay = AC.createDelay(1); delay.delayTime.value = 0.27;
+  const fb = AC.createGain(); fb.gain.value = 0.32;
+  const wet = AC.createGain(); wet.gain.value = 0.18;
+  master.connect(delay); delay.connect(fb); fb.connect(delay);
+  delay.connect(wet); wet.connect(comp);
+  recDest = AC.createMediaStreamDestination(); master.connect(recDest);
+}
+const ksCache = new Map();
+function pluck(freq, velocity = 0.7) {
+  if (!AC) return;
+  const key = Math.round(freq);
+  let buf = ksCache.get(key);
+  if (!buf) {
+    const sr = AC.sampleRate, dur = 2.6, len = Math.floor(sr * dur);
+    buf = AC.createBuffer(1, len, sr);
+    const out = buf.getChannelData(0);
+    const N = Math.max(2, Math.round(sr / freq));
+    const ring = new Float32Array(N);
+    for (let i = 0; i < N; i++) ring[i] = Math.random() * 2 - 1;
+    let idx = 0;
+    for (let i = 0; i < len; i++) {
+      const cur = ring[idx], nxt = ring[(idx + 1) % N];
+      const v = 0.996 * 0.5 * (cur + nxt);
+      ring[idx] = v; out[i] = cur; idx = (idx + 1) % N;
+    }
+    ksCache.set(key, buf);
+  }
+  const src = AC.createBufferSource(); src.buffer = buf;
+  const g = AC.createGain(); g.gain.value = 0.25 + 0.75 * Math.min(1, velocity);
+  src.connect(g); g.connect(master); src.start();
+}
+
+/* ---------- pitch from string length ---------- */
+const PENTA = [0, 3, 5, 7, 10];               // A minor pentatonic
+const NAMES = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+function noteForLength(lenPx) {
+  const diag = Math.hypot(W, H);
+  const f = Math.min(1, Math.max(0, (lenPx / diag - 0.08) / 0.75));
+  const cont = 79 - 31 * f;                    // short -> high, long -> low
+  let best = 57, bd = 1e9;
+  for (let m = 45; m <= 84; m++) {
+    if (!PENTA.includes(((m - 9) % 12 + 12) % 12)) continue;
+    const d = Math.abs(m - cont); if (d < bd) { bd = d; best = m; }
+  }
+  return { midi: best, freq: 440 * Math.pow(2, (best - 69) / 12),
+           name: NAMES[best % 12] + (Math.floor(best / 12) - 1) };
+}
+
+/* ---------- strings ---------- */
+const COLORS = ['#22d3ee','#f472b6','#a3e635','#fbbf24','#818cf8','#34d399','#fb7185','#e879f9'];
+let strings = [], colorIdx = 0;
+const particles = [], labels = [];
+function addString(a, b, quiet = false) {
+  const len = Math.hypot(b.x - a.x, b.y - a.y);
+  if (len < Math.min(W, H) * 0.12) return null;
+  const note = noteForLength(len);
+  const s = { a: {...a}, b: {...b}, color: COLORS[colorIdx++ % COLORS.length],
+              ...note, amp: 0, phase: 0, lastPluck: 0 };
+  strings.push(s);
+  if (strings.length > 8) strings.shift();
+  if (!quiet) { s.amp = 7; pluck(s.freq, 0.45); sparkle(mid(a, b), s.color, 14); }
+  return s;
+}
+const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+function sparkle(p, color, n = 18) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, v = 40 + Math.random() * 190;
+    particles.push({ x: p.x, y: p.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 30,
+                     life: 1, color, r: 1.5 + Math.random() * 2.6 });
+  }
+}
+function segCross(p1, p2, p3, p4) {
+  const d = (p2.x - p1.x) * (p4.y - p3.y) - (p2.y - p1.y) * (p4.x - p3.x);
+  if (!d) return null;
+  const t = ((p3.x - p1.x) * (p4.y - p3.y) - (p3.y - p1.y) * (p4.x - p3.x)) / d;
+  const u = ((p3.x - p1.x) * (p2.y - p1.y) - (p3.y - p1.y) * (p2.x - p1.x)) / d;
+  if (t >= 0 && t <= 1 && u >= 0 && u <= 1)
+    return { x: p1.x + t * (p2.x - p1.x), y: p1.y + t * (p2.y - p1.y) };
+  return null;
+}
+function tryPluck(prev, cur, now) {
+  if (!prev) return;
+  const speed = Math.hypot(cur.x - prev.x, cur.y - prev.y);   // px per frame
+  if (speed < 3) return;
+  for (const s of strings) {
+    if (now - s.lastPluck < 170) continue;
+    const hit = segCross(prev, cur, s.a, s.b);
+    if (hit) {
+      s.lastPluck = now;
+      const vel = Math.min(1, speed / 42);
+      s.amp = 5 + 15 * vel; s.phase = 0;
+      pluck(s.freq, 0.3 + 0.7 * vel);
+      sparkle(hit, s.color, 16);
+      labels.push({ x: hit.x, y: hit.y - 14, text: s.name, life: 1, color: s.color });
+    }
+  }
+}
+
+/* ---------- hand tracking ---------- */
+const CONNECTIONS = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
+  [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+let landmarker = null, camOn = false, hands = [], fps = 0, lastDetectT = 0;
+let creating = null, createCooldownUntil = 0;
+const pinchState = [false, false], prevTips = [null, null], smoothHands = [null, null];
+
+function toCanvas(lm) {
+  const vw = video.videoWidth || 1280, vh = video.videoHeight || 720;
+  const scale = Math.max(W / vw, H / vh);
+  const ox = (W - vw * scale) / 2, oy = (H - vh * scale) / 2;
+  return { x: ox + (1 - lm.x) * vw * scale, y: oy + lm.y * vh * scale };
+}
+function processHands(now) {
+  const pinchPts = [];
+  hands.forEach((lm, hi) => {
+    const pts = lm.map(toCanvas);
+    if (!smoothHands[hi]) smoothHands[hi] = pts;
+    else smoothHands[hi] = pts.map((p, i) => ({
+      x: smoothHands[hi][i].x + (p.x - smoothHands[hi][i].x) * 0.65,
+      y: smoothHands[hi][i].y + (p.y - smoothHands[hi][i].y) * 0.65 }));
+    const sp = smoothHands[hi];
+    const handSize = Math.hypot(sp[9].x - sp[0].x, sp[9].y - sp[0].y) || 1;
+    const pinchD = Math.hypot(sp[4].x - sp[8].x, sp[4].y - sp[8].y) / handSize;
+    if (!pinchState[hi] && pinchD < 0.30) pinchState[hi] = true;
+    if (pinchState[hi] && pinchD > 0.46) pinchState[hi] = false;
+    if (pinchState[hi]) pinchPts.push(mid(sp[4], sp[8]));
+    // pluck with index tip when not pinching
+    if (!pinchState[hi] && now > createCooldownUntil) tryPluck(prevTips[hi], sp[8], now);
+    prevTips[hi] = sp[8];
+  });
+  for (let i = hands.length; i < 2; i++) { pinchState[i] = false; prevTips[i] = null; smoothHands[i] = null; }
+
+  if (pinchPts.length === 2 && now > createCooldownUntil) {
+    creating = { a: pinchPts[0], b: pinchPts[1] };
+  } else if (creating) {
+    addString(creating.a, creating.b);
+    creating = null;
+    createCooldownUntil = now + 450;
+  }
+}
+
+/* ---------- pointer fallback ---------- */
+let dragStart = null, dragCur = null, prevPointer = null;
+const stage = document.getElementById('stage');
+stage.addEventListener('pointerdown', e => { dragStart = { x: e.clientX, y: e.clientY }; dragCur = dragStart; });
+stage.addEventListener('pointermove', e => {
+  const cur = { x: e.clientX, y: e.clientY };
+  if (dragStart) dragCur = cur;
+  else tryPluck(prevPointer, cur, performance.now());
+  prevPointer = cur;
+});
+stage.addEventListener('pointerup', e => {
+  if (dragStart && dragCur) addString(dragStart, dragCur);
+  dragStart = dragCur = null;
+});
+
+/* ---------- drawing ---------- */
+function drawString(s, dt, preview = false) {
+  const dx = s.b.x - s.a.x, dy = s.b.y - s.a.y, len = Math.hypot(dx, dy) || 1;
+  const nx = -dy / len, ny = dx / len;
+  if (s.amp) { s.phase += dt * 0.055; s.amp *= Math.pow(0.12, dt / 1000); if (s.amp < 0.15) s.amp = 0; }
+  ctx.save();
+  ctx.strokeStyle = preview ? '#ffffff' : s.color;
+  ctx.lineWidth = preview ? 2 : 3;
+  ctx.shadowColor = preview ? '#fff' : s.color; ctx.shadowBlur = preview ? 10 : 16;
+  ctx.setLineDash(preview ? [7, 7] : []);
+  ctx.beginPath();
+  const SEG = 42;
+  for (let i = 0; i <= SEG; i++) {
+    const t = i / SEG;
+    const off = (s.amp || 0) * Math.sin(Math.PI * t) * Math.sin(s.phase);
+    const x = s.a.x + dx * t + nx * off, y = s.a.y + dy * t + ny * off;
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  }
+  ctx.stroke();
+  ctx.setLineDash([]);
+  for (const p of [s.a, s.b]) {
+    ctx.beginPath(); ctx.arc(p.x, p.y, preview ? 6 : 7, 0, 7);
+    ctx.fillStyle = '#fff'; ctx.fill();
+    ctx.beginPath(); ctx.arc(p.x, p.y, preview ? 11 : 13, 0, 7);
+    ctx.strokeStyle = preview ? '#fff' : s.color; ctx.lineWidth = 2; ctx.stroke();
+  }
+  ctx.restore();
+}
+let lastFrame = performance.now();
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(50, now - lastFrame); lastFrame = now;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+  // background: camera (mirrored, cover) or gradient
+  if (camOn && video.readyState >= 2) {
+    const vw = video.videoWidth, vh = video.videoHeight;
+    const scale = Math.max(W / vw, H / vh);
+    const dw = vw * scale, dh = vh * scale;
+    ctx.save(); ctx.translate(W, 0); ctx.scale(-1, 1);
+    ctx.drawImage(video, (W - dw) / 2, (H - dh) / 2, dw, dh);
+    ctx.restore();
+    ctx.fillStyle = 'rgba(3,10,20,0.34)'; ctx.fillRect(0, 0, W, H);
+  } else {
+    const g = ctx.createRadialGradient(W/2, H*0.35, 60, W/2, H/2, Math.max(W,H));
+    g.addColorStop(0, '#0d2c47'); g.addColorStop(1, '#05070d');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  }
+
+  // detect
+  if (landmarker && camOn && video.readyState >= 2 && video.currentTime !== lastDetectT) {
+    lastDetectT = video.currentTime;
+    const t0 = performance.now();
+    try {
+      const res = landmarker.detectForVideo(video, now);
+      hands = res.landmarks || [];
+    } catch (e) { /* keep last hands */ }
+    const inst = 1000 / Math.max(1, performance.now() - t0 + dt);
+    fps = fps ? fps * 0.9 + inst * 0.1 : inst;
+    processHands(now);
+  }
+
+  for (const s of strings) drawString(s, dt);
+  if (creating) drawString({ ...creating, amp: 0 }, dt, true);
+  if (dragStart && dragCur) drawString({ a: dragStart, b: dragCur, amp: 0 }, dt, true);
+
+  // hand skeletons
+  hands.forEach((lm, hi) => {
+    const sp = smoothHands[hi]; if (!sp) return;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,70,70,0.9)'; ctx.lineWidth = 2.5;
+    ctx.shadowColor = '#ff4646'; ctx.shadowBlur = 6;
+    for (const [i, j] of CONNECTIONS) {
+      ctx.beginPath(); ctx.moveTo(sp[i].x, sp[i].y); ctx.lineTo(sp[j].x, sp[j].y); ctx.stroke();
+    }
+    ctx.shadowColor = '#4ade80';
+    for (const p of sp) {
+      ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, 7); ctx.fillStyle = '#4ade80'; ctx.fill();
+    }
+    if (pinchState[hi]) {
+      const p = mid(sp[4], sp[8]);
+      ctx.beginPath(); ctx.arc(p.x, p.y, 15, 0, 7);
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.stroke();
+    }
+    ctx.restore();
+  });
+
+  // particles + labels
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx * dt / 1000; p.y += p.vy * dt / 1000; p.vy += 260 * dt / 1000; p.life -= dt / 650;
+    if (p.life <= 0) { particles.splice(i, 1); continue; }
+    ctx.save(); ctx.globalAlpha = p.life; ctx.fillStyle = p.color;
+    ctx.shadowColor = p.color; ctx.shadowBlur = 10;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 7); ctx.fill(); ctx.restore();
+  }
+  ctx.save(); ctx.font = '800 20px sans-serif'; ctx.textAlign = 'center';
+  for (let i = labels.length - 1; i >= 0; i--) {
+    const l = labels[i]; l.y -= dt * 0.045; l.life -= dt / 900;
+    if (l.life <= 0) { labels.splice(i, 1); continue; }
+    ctx.globalAlpha = l.life; ctx.fillStyle = l.color;
+    ctx.shadowColor = l.color; ctx.shadowBlur = 12;
+    ctx.fillText(l.text, l.x, l.y);
+  }
+  ctx.restore();
+
+  // terminal HUD
+  ctx.save();
+  ctx.font = '12px ui-monospace,Menlo,monospace'; ctx.textAlign = 'right';
+  const lines = [`hands ${hands.length}  points ${hands.length * 21}`,
+                 `fps ${Math.round(fps)}  strings ${strings.length}`,
+                 camOn ? 'tracking: mediapipe' : 'tracking: pointer'];
+  const bw = 196, bh = lines.length * 17 + 14, bx = W - bw - 12, by = H - bh - 86;
+  ctx.fillStyle = 'rgba(2,12,8,0.72)'; ctx.strokeStyle = 'rgba(74,222,128,0.5)';
+  ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 8); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#86efac';
+  lines.forEach((t, i) => ctx.fillText(t, W - 22, by + 22 + i * 17));
+  ctx.restore();
+}
+requestAnimationFrame(frame);
+
+/* ---------- buttons ---------- */
+function demoStrings() {
+  strings = [];
+  const y1 = H * 0.34, y2 = H * 0.62;
+  addString({ x: W * 0.10, y: y1 }, { x: W * 0.90, y: y1 }, true);
+  addString({ x: W * 0.16, y: y2 }, { x: W * 0.84, y: y2 }, true);
+  addString({ x: W * 0.24, y: H * 0.20 }, { x: W * 0.76, y: H * 0.78 }, true);
+  addString({ x: W * 0.76, y: H * 0.20 }, { x: W * 0.24, y: H * 0.78 }, true);
+}
+document.getElementById('demo').onclick = () => { initAudio(); demoStrings(); };
+document.getElementById('clear').onclick = () => { strings = []; };
+
+let recorder = null, recChunks = [];
+const recBtn = document.getElementById('rec');
+recBtn.onclick = () => {
+  initAudio();
+  if (recorder && recorder.state === 'recording') { recorder.stop(); return; }
+  const stream = cv.captureStream(30);
+  if (recDest) recDest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
+  const mime = ['video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm']
+    .find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
+  recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+  recChunks = [];
+  recorder.ondataavailable = e => e.data.size && recChunks.push(e.data);
+  recorder.onstop = () => {
+    recBtn.classList.remove('on'); recBtn.textContent = '● 녹화';
+    const type = recorder.mimeType || 'video/webm';
+    const ext = type.includes('mp4') ? 'mp4' : 'webm';
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(recChunks, { type }));
+    a.download = `air-strings.${ext}`; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  };
+  recorder.start();
+  recBtn.classList.add('on'); recBtn.textContent = '■ 중지';
+};
+
+/* ---------- start ---------- */
+document.getElementById('go').onclick = async () => {
+  initAudio();
+  errBox.textContent = '카메라와 손 추적을 불러오는 중이에요…';
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+    video.srcObject = stream;
+    await video.play();
+    camOn = true;
+  } catch (e) {
+    camOn = false;
+    hint.innerHTML = '카메라를 못 켰어요. 마우스/터치로 해보세요<small>드래그해서 줄을 만들고, 줄 위를 쓸면 소리가 나요</small>';
+    demoStrings();
+    document.getElementById('start').classList.add('hidden');
+    return;
+  }
+  try {
+    const vision = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
+    const fileset = await vision.FilesetResolver.forVisionTasks(
+      'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+    const opts = delegate => ({
+      baseOptions: {
+        modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
+        delegate },
+      runningMode: 'VIDEO', numHands: 2,
+      minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5 });
+    try { landmarker = await vision.HandLandmarker.createFromOptions(fileset, opts('GPU')); }
+    catch (e) { landmarker = await vision.HandLandmarker.createFromOptions(fileset, opts('CPU')); }
+  } catch (e) {
+    hint.innerHTML = '손 추적을 못 불러왔어요. 마우스/터치로 해보세요<small>드래그해서 줄을 만들고, 줄 위를 쓸면 소리가 나요</small>';
+    demoStrings();
+  }
+  document.getElementById('start').classList.add('hidden');
+};
+</script>
+</body>
+</html>
