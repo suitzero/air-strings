@@ -48,26 +48,19 @@
 <div id="stage"><canvas id="cv"></canvas></div>
 
 <div class="bar top">
-  <div class="title">AIR STRINGS<small>허공에 줄 긋고 튕기기</small></div>
+  <div class="title">AIR STRINGS</div>
   <div class="btns">
-    <button id="demo">데모 줄</button>
-    <button id="clear">지우기</button>
     <button id="rec" class="rec">● 녹화</button>
   </div>
 </div>
-<div class="layers">
-  <button id="lyBeat" class="on">🥊 비트</button>
-  <button id="lyMelody" class="on">🎻 멜로디</button>
-  <button id="lyBass" class="on">🦵 베이스</button>
-</div>
-<div id="hint">주먹 쥐고 치면 비트 · 양손 당기면 줄 · 킥 차면 베이스<small>손 펴서 줄을 쓸면 멜로디 · 긴 줄 = 낮은 소리 · 전신이 보이게 폰을 세워두세요</small></div>
+<div id="hint">🥊 왼손 킥드럼 · 오른손 스네어 &nbsp; 🎻 줄 쓸면 멜로디 &nbsp; 🦵 킥 차면 베이스</div>
 
 <div id="start">
   <h1>AIR STRINGS</h1>
-  <p>몸 전체가 악기예요.<br>
-     🥊 <b>쉐도우 복싱</b> — 주먹 쥐고 치면 비트 (잽·크로스=킥드럼, 훅=스네어, 어퍼=클랩)<br>
-     🎻 <b>양손</b> 엄지+검지를 붙여 당기면 허공에 줄, 손 펴서 쓸면 멜로디<br>
-     🦵 <b>킥</b>을 차면 베이스가 한 음씩 진행해요<br>
+  <p>한 곡 안에서 몸으로 연주해요. 코드 진행이 깔려 있어서 뭘 해도 맞아요.<br><br>
+     🥊 왼손 펀치 = 킥드럼 · 오른손 펀치 = 스네어<br>
+     🎻 양손으로 당겨 줄을 만들고, 손 펴서 쓸면 멜로디<br>
+     🦵 킥 = 베이스<br><br>
      전신이 보이게 폰을 세워두고 뒤로 물러나세요.</p>
   <button id="go">시작</button>
   <div id="err"></div>
@@ -103,9 +96,10 @@ function initAudio() {
   master.connect(delay); delay.connect(fb); fb.connect(delay);
   delay.connect(wet); wet.connect(comp);
   recDest = AC.createMediaStreamDestination(); master.connect(recDest);
+  startTransport();
 }
 const ksCache = new Map();
-function pluck(freq, velocity = 0.7) {
+function pluck(freq, velocity = 0.7, when = 0) {
   if (!AC) return;
   const key = Math.round(freq);
   let buf = ksCache.get(key);
@@ -126,16 +120,66 @@ function pluck(freq, velocity = 0.7) {
   }
   const src = AC.createBufferSource(); src.buffer = buf;
   const g = AC.createGain(); g.gain.value = 0.25 + 0.75 * Math.min(1, velocity);
-  src.connect(g); g.connect(master); src.start();
+  src.connect(g); g.connect(master); src.start(when || AC.currentTime);
 }
 
-/* ---------- layers: beat / melody / bass ---------- */
+/* ---------- one song: Am - F - C - G at 92bpm ---------- */
 const layers = { beat: true, melody: true, bass: true };
-for (const [id, key] of [['lyBeat','beat'],['lyMelody','melody'],['lyBass','bass']]) {
-  document.getElementById(id).onclick = e => {
-    layers[key] = !layers[key];
-    e.currentTarget.classList.toggle('on', layers[key]);
-  };
+const BPM = 92, STEP = 60 / BPM / 4, BAR = STEP * 16;
+const CHORDS = [
+  { name: 'Am', root: 33, tones: [9, 0, 4] },
+  { name: 'F',  root: 29, tones: [5, 9, 0] },
+  { name: 'C',  root: 36, tones: [0, 4, 7] },
+  { name: 'G',  root: 31, tones: [7, 11, 2] },
+];
+let transportStart = 0, nextStep = 0, nextStepTime = 0;
+function currentChord() {
+  if (!AC || !transportStart) return CHORDS[0];
+  const bar = Math.floor((AC.currentTime - transportStart) / BAR);
+  return CHORDS[((bar % 4) + 4) % 4];
+}
+function quantTime() {           // next 16th-note grid point
+  if (!AC || !transportStart) return AC ? AC.currentTime : 0;
+  const n = Math.ceil((AC.currentTime + 0.015 - transportStart) / STEP);
+  return transportStart + n * STEP;
+}
+function chordPad(chord, t) {
+  for (const pc of chord.tones) {
+    const midi = 57 + ((pc - 9 + 12) % 12);          // around A3
+    const freq = 440 * Math.pow(2, (midi - 69) / 12);
+    for (const det of [-5, 5]) {
+      const o = AC.createOscillator(), g = AC.createGain(), f = AC.createBiquadFilter();
+      o.type = 'triangle'; o.frequency.value = freq; o.detune.value = det;
+      f.type = 'lowpass'; f.frequency.value = 1100;
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(0.045, t + 0.35);
+      g.gain.setValueAtTime(0.045, t + BAR - 0.35);
+      g.gain.linearRampToValueAtTime(0, t + BAR + 0.05);
+      o.connect(f); f.connect(g); g.connect(master);
+      o.start(t); o.stop(t + BAR + 0.1);
+    }
+  }
+}
+function hat(t, accent) {
+  const src = AC.createBufferSource(); src.buffer = noiseBuf(0.05);
+  const f = AC.createBiquadFilter(), g = AC.createGain();
+  f.type = 'highpass'; f.frequency.value = 7500;
+  g.gain.setValueAtTime(accent ? 0.07 : 0.035, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + 0.045);
+  src.connect(f); f.connect(g); g.connect(master); src.start(t);
+}
+function startTransport() {
+  if (transportStart) return;
+  transportStart = AC.currentTime + 0.1;
+  nextStep = 0; nextStepTime = transportStart;
+  setInterval(() => {
+    while (nextStepTime < AC.currentTime + 0.14) {
+      const bar = Math.floor(nextStep / 16);
+      if (nextStep % 16 === 0) chordPad(CHORDS[bar % 4], nextStepTime);
+      if (nextStep % 2 === 0) hat(nextStepTime, nextStep % 4 === 0);
+      nextStep++; nextStepTime += STEP;
+    }
+  }, 30);
 }
 function noiseBuf(dur) {
   const len = Math.floor(AC.sampleRate * dur), buf = AC.createBuffer(1, len, AC.sampleRate);
@@ -145,7 +189,7 @@ function noiseBuf(dur) {
 }
 function drum(kind, vel = 0.8) {
   if (!AC || !layers.beat) return;
-  const t = AC.currentTime, v = 0.25 + 0.75 * Math.min(1, vel);
+  const t = quantTime(), v = 0.25 + 0.75 * Math.min(1, vel);
   if (kind === 'kick') {
     const o = AC.createOscillator(), g = AC.createGain();
     o.frequency.setValueAtTime(155, t);
@@ -170,12 +214,11 @@ function drum(kind, vel = 0.8) {
     }
   }
 }
-const BASSLINE = [33, 33, 36, 38, 41, 38, 36, 38];   // A A C D F D C D
-let bassIdx = 0;
-function bassNote(vel = 0.8) {
+function bassNote(vel = 0.8, side = 0) {
   if (!AC || !layers.bass) return null;
-  const midi = BASSLINE[bassIdx++ % BASSLINE.length];
-  const freq = 440 * Math.pow(2, (midi - 69) / 12), t = AC.currentTime;
+  const chord = currentChord();
+  const midi = chord.root + (side ? 7 : 0);          // left kick root, right kick fifth
+  const freq = 440 * Math.pow(2, (midi - 69) / 12), t = quantTime();
   const v = 0.3 + 0.7 * Math.min(1, vel);
   for (const [type, mul, gv] of [['sine', 1, 0.95], ['triangle', 2, 0.35]]) {
     const o = AC.createOscillator(), g = AC.createGain(), f = AC.createBiquadFilter();
@@ -207,7 +250,7 @@ function noteForLength(lenPx) {
 }
 
 /* ---------- strings ---------- */
-const COLORS = ['#22d3ee','#f472b6','#a3e635','#fbbf24','#818cf8','#34d399','#fb7185','#e879f9'];
+const COLORS = ['#22d3ee','#67e8f9','#a5f3fc'];
 let strings = [], colorIdx = 0;
 const particles = [], labels = [];
 function addString(a, b, quiet = false) {
@@ -217,7 +260,7 @@ function addString(a, b, quiet = false) {
   const s = { a: {...a}, b: {...b}, color: COLORS[colorIdx++ % COLORS.length],
               ...note, amp: 0, phase: 0, lastPluck: 0 };
   strings.push(s);
-  if (strings.length > 8) strings.shift();
+  if (strings.length > 3) strings.shift();
   if (!quiet) { s.amp = 7; pluck(s.freq, 0.45); sparkle(mid(a, b), s.color, 14); }
   return s;
 }
@@ -249,9 +292,14 @@ function tryPluck(prev, cur, now) {
       s.lastPluck = now;
       const vel = Math.min(1, speed / 42);
       s.amp = 5 + 15 * vel; s.phase = 0;
-      pluck(s.freq, 0.3 + 0.7 * vel);
-      sparkle(hit, s.color, 16);
-      labels.push({ x: hit.x, y: hit.y - 14, text: s.name, life: 1, color: s.color });
+      const tones = currentChord().tones;
+      let midi = s.midi, bd = 1e9;
+      for (let m = s.midi - 6; m <= s.midi + 6; m++) {
+        if (!tones.includes(((m % 12) + 12) % 12)) continue;
+        if (Math.abs(m - s.midi) < bd) { bd = Math.abs(m - s.midi); midi = m; }
+      }
+      pluck(440 * Math.pow(2, (midi - 69) / 12), 0.3 + 0.7 * vel, quantTime());
+      sparkle(hit, s.color, 8);
     }
   }
 }
@@ -320,10 +368,9 @@ function isFistNear(wrist) {
     a + Math.hypot(best[i].x - palm.x, best[i].y - palm.y), 0) / 4 / handSize;
   return curl < 0.85;
 }
-function impact(p, color, text) {
+function impact(p, color) {
   rings.push({ x: p.x, y: p.y, r: 8, life: 1, color });
-  sparkle(p, color, 20);
-  labels.push({ x: p.x, y: p.y - 26, text, life: 1, color });
+  sparkle(p, color, 8);
 }
 function processPose(now) {
   if (!pose) return;
@@ -340,13 +387,8 @@ function processPose(now) {
       if (speed > 2.1 && now - lastPunch[side] > 240 && isFistNear(cur)) {
         lastPunch[side] = now;
         const vel = Math.min(1, (speed - 2.1) / 3.2 + 0.45);
-        let kind = 'kick', label = 'KICK', color = '#fbbf24';
-        if (vy < -0.55 * speed) { kind = 'clap'; label = 'CLAP'; color = '#e879f9'; }
-        else if (Math.abs(vx) > 0.72 * speed &&
-                 Math.sign(vx) === Math.sign(centerX - cur.x)) {
-          kind = 'snare'; label = 'SNARE'; color = '#fb7185';
-        }
-        drum(kind, vel); impact(cur, color, label);
+        drum(side === 0 ? 'kick' : 'snare', vel);
+        impact(cur, side === 0 ? '#fbbf24' : '#fb7185');
       }
     }
     prevWrist[side] = { ...cur, t: now };
@@ -366,8 +408,8 @@ function processPose(now) {
       const raised = cur.y < hip.y + torso * 0.55;   // foot up off the floor
       if (speed > 2.4 && raised && straight && now - lastKick[side] > 380) {
         lastKick[side] = now;
-        const name = bassNote(Math.min(1, (speed - 2.4) / 3.4 + 0.5));
-        if (name) impact(cur, '#34d399', 'BASS ' + name);
+        bassNote(Math.min(1, (speed - 2.4) / 3.4 + 0.5), side);
+        impact(cur, '#34d399');
       }
     }
     prevAnkle[side] = { ...cur, t: now };
@@ -464,7 +506,7 @@ function frame(now) {
   hands.forEach((lm, hi) => {
     const sp = smoothHands[hi]; if (!sp) return;
     ctx.save();
-    ctx.strokeStyle = 'rgba(255,70,70,0.9)'; ctx.lineWidth = 2.5;
+    ctx.strokeStyle = 'rgba(255,90,90,0.55)'; ctx.lineWidth = 2;
     ctx.shadowColor = '#ff4646'; ctx.shadowBlur = 6;
     for (const [i, j] of CONNECTIONS) {
       ctx.beginPath(); ctx.moveTo(sp[i].x, sp[i].y); ctx.lineTo(sp[j].x, sp[j].y); ctx.stroke();
@@ -485,7 +527,7 @@ function frame(now) {
   if (pose) {
     const P = pose.map(toCanvas);
     ctx.save();
-    ctx.strokeStyle = 'rgba(103,232,249,0.55)'; ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(103,232,249,0.35)'; ctx.lineWidth = 2.5;
     ctx.shadowColor = '#22d3ee'; ctx.shadowBlur = 8; ctx.lineCap = 'round';
     for (const [i, j] of POSE_LINKS) {
       ctx.beginPath(); ctx.moveTo(P[i].x, P[i].y); ctx.lineTo(P[j].x, P[j].y); ctx.stroke();
@@ -524,18 +566,14 @@ function frame(now) {
   }
   ctx.restore();
 
-  // terminal HUD
-  ctx.save();
-  ctx.font = '12px ui-monospace,Menlo,monospace'; ctx.textAlign = 'right';
-  const lines = [`hands ${hands.length}  points ${hands.length * 21 + (pose ? 33 : 0)}`,
-                 `fps ${Math.round(fps)}  strings ${strings.length}`,
-                 camOn ? 'beat+melody+bass' : 'tracking: pointer'];
-  const bw = 196, bh = lines.length * 17 + 14, bx = W - bw - 12, by = H - bh - 86;
-  ctx.fillStyle = 'rgba(2,12,8,0.72)'; ctx.strokeStyle = 'rgba(74,222,128,0.5)';
-  ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 8); ctx.fill(); ctx.stroke();
-  ctx.fillStyle = '#86efac';
-  lines.forEach((t, i) => ctx.fillText(t, W - 22, by + 22 + i * 17));
-  ctx.restore();
+  // current chord, subtle
+  if (AC && transportStart) {
+    ctx.save();
+    ctx.font = '700 15px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(165,243,252,0.75)';
+    ctx.fillText(currentChord().name, W / 2, H - 64);
+    ctx.restore();
+  }
 }
 requestAnimationFrame(frame);
 
@@ -548,8 +586,6 @@ function demoStrings() {
   addString({ x: W * 0.24, y: H * 0.20 }, { x: W * 0.76, y: H * 0.78 }, true);
   addString({ x: W * 0.76, y: H * 0.20 }, { x: W * 0.24, y: H * 0.78 }, true);
 }
-document.getElementById('demo').onclick = () => { initAudio(); demoStrings(); };
-document.getElementById('clear').onclick = () => { strings = []; };
 
 let recorder = null, recChunks = [];
 const recBtn = document.getElementById('rec');
